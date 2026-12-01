@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# shrink — route a file to the right Python compression script
+# Scripts live in ../scripts next to this file (override with SHRINK_SCRIPT_DIR).
+# Skill instructions: ../SKILL.md
+#
+# Usage: shrink <file>... [extra-flags...]
+# Multi-file: positional file args before any flag are all processed.
+# Override defaults: pass any flag the underlying script accepts; last occurrence wins.
+
+set -euo pipefail
+
+# Follow symlinks to this file's real folder, so the wrapper still finds the
+# scripts when it is symlinked into a PATH directory such as ~/.local/bin.
+self_dir() {
+  local src="${BASH_SOURCE[0]}" dir
+  while [[ -L "$src" ]]; do
+    dir=$(cd -P "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SCRIPT_DIR="${SHRINK_SCRIPT_DIR:-$(self_dir)/../scripts}"
+
+usage() {
+  cat <<'EOF'
+Usage: shrink <file>... [extra-flags...]
+
+Routes by extension to the bundled Python compression scripts:
+
+  .mp4 .mov .mkv .webm .avi   → compress_video.py
+  .gif                         → compress_video.py with color-safe defaults
+                                  (-c 23 -p slow --pix-fmt yuv444p
+                                   --color-range pc --colorspace bt709)
+  .pdf                         → compress_pdfs.py
+  .epub                        → compress_epub.py
+
+Extra flags pass through to the underlying script. Last-flag-wins, so
+defaults can be overridden in-place.
+
+Examples:
+  shrink video.mp4 -t 100          # cap at 100 MB
+  shrink anim.gif                  # color-safe GIF→MP4 with sensible defaults
+  shrink anim.gif -c 18            # higher GIF quality (overrides default -c 23)
+  shrink book.pdf                  # replace in place if over 50 MB, keep a backup
+  shrink book.pdf -t 15            # same, with a 15 MB cap
+  shrink *.gif                     # batch — all matched files processed
+  shrink a.gif b.mp4 -p veryslow   # mixed batch with shared override
+
+Note: the command is `shrink`, not `compress`. macOS ships /usr/bin/compress,
+a different tool.
+EOF
+}
+
+if [[ $# -lt 1 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+if [[ ! -d "$SCRIPT_DIR" ]]; then
+  echo "Error: scripts directory not found: $SCRIPT_DIR" >&2
+  echo "Hint: set SHRINK_SCRIPT_DIR to the folder that holds compress_video.py" >&2
+  exit 1
+fi
+
+# Walk forward collecting file args until first non-file (= flag boundary)
+files=()
+while [[ $# -gt 0 && -f "$1" ]]; do
+  files+=("$1")
+  shift
+done
+
+if [[ ${#files[@]} -eq 0 ]]; then
+  echo "Error: no input files found among arguments" >&2
+  echo "Hint: file paths must come before flags" >&2
+  exit 1
+fi
+
+extra_flags=("$@")
+
+route_file() {
+  local input="$1"
+  shift
+  local ext_lower
+  ext_lower=$(echo "${input##*.}" | tr '[:upper:]' '[:lower:]')
+
+  case "$ext_lower" in
+    mp4|mov|mkv|webm|avi)
+      python3 "$SCRIPT_DIR/compress_video.py" "$input" "$@"
+      ;;
+    gif)
+      python3 "$SCRIPT_DIR/compress_video.py" "$input" \
+        -c 23 -p slow \
+        --pix-fmt yuv444p --color-range pc --colorspace bt709 \
+        "$@"
+      ;;
+    pdf)
+      python3 "$SCRIPT_DIR/compress_pdfs.py" "$input" "$@"
+      ;;
+    epub)
+      python3 "$SCRIPT_DIR/compress_epub.py" "$input" "$@"
+      ;;
+    *)
+      echo "Skipping unsupported extension: .$ext_lower (file: $input)" >&2
+      return 1
+      ;;
+  esac
+}
+
+failed=0
+for input in "${files[@]}"; do
+  echo ""
+  echo "===== $input ====="
+  route_file "$input" ${extra_flags[@]+"${extra_flags[@]}"} || failed=$((failed + 1))
+done
+
+if [[ $failed -gt 0 ]]; then
+  echo ""
+  echo "Done with $failed failure(s)." >&2
+  exit 1
+fi

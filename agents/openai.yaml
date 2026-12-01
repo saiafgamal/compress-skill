@@ -1,0 +1,4 @@
+interface:
+  display_name: "Compress"
+  short_description: "Shrink video, GIF, PDF, and EPUB files."
+  default_prompt: "Use $compress to shrink this file and report the size before and after."
